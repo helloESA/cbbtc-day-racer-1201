@@ -1,135 +1,130 @@
-"""cbBTC day-race bot for make.fun bounty btc-race-24h-20261201-0200.
+"""Day racer for the make.fun 24h cbBTC race, round of 1 December 2026.
 
-Strategy, in one paragraph: over a 24-hour window the tape is a thin
-on-chain pool where a full-size round trip costs roughly 26 bps in fees,
-slippage and price impact, while the price moves in multi-hour swings
-of one or two percent. A large static long bleeds to the trend whenever
-the day falls, so this round the bot keeps only a small core long
-(100 USDC) and lets a wide reference-price grid do the work: buy a
-300 USDC slice when the close falls a full 110 bps step below the last
-trade price, sell it back a full step above, keeping the position
-between 200 and 950 USDC. Each completed oscillation captures about
-220 bps on the slice against roughly 26 bps of round-trip cost. The
-race guardrail asks for only one trade and a drawdown under 25 percent,
-so there is deliberately no fill pacer: on a day-long window the grid
-fires on its own, and extra churn would only pay fees. These constants
-were re-probed on this round's dev window, which fell and chopped: the
-previous round's tune (500 core, 52 bps step) lost 5.93 USDC on it,
-while steps 90 to 130 at a 100 core all made money and 110 was best
-(+4.92 USDC, 1.43 percent max drawdown) — a plateau, not a spike.
+The idea, briefly. This market is a shallow on-chain pool, so every
+round trip pays about 26 bps once fees, slippage and the fill's own
+price impact are counted. A big parked long therefore donates money to
+any day that drifts down, and frantic small trades donate it to the
+pool. What survives is patience: hold only a token core, and let one
+wide price grid do the trading. Whenever the close steps a full
+110 bps under the price of the last decision, buy one slice; whenever
+it steps a full 110 bps over it, sell one slice back. A finished
+round trip banks roughly 220 bps on the slice, eight times its cost.
 
-Protocol: agent-fun/bars-replay/v1. The harness sends a hello, then one
-batch per bar; each batch carries the bar that just closed, the fills of
-the orders decided on the previous batch, and the account. Orders
-decided on a batch fill at the next bar's open. Everything is a
-deterministic function of the bar stream: no clock, no environment, no
-randomness.
+Why these numbers. The grid carried over from the previous round
+(a 500 USDC core on a 52 bps step) lost 5.93 USDC on this round's
+frozen day, because the day fell and the core bled. Re-probing the
+frozen day showed a smooth ridge instead: with the core cut to
+100 USDC every step from 90 to 130 bps finished positive, and
+110 bps was the peak at +4.92 USDC with a 1.43% worst drawdown.
+A plateau that wide is a property of the tape, not a lucky spike,
+so the live day gets the middle of it.
+
+House rules honoured: at least one trade (the core buy is one),
+drawdown far inside the 25% ceiling, and no pacer — across 1,440
+minutes the grid triggers on its own, and pacing would only add fees.
+
+The bot speaks agent-fun/bars-replay/v1 through the vendored SDK.
+It is a pure function of the bars it is shown: no clock reads, no
+environment reads, no randomness, no network.
 """
 
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_HERE, "vendor"))
 import makefun_bars
 
-SYMBOL = "CBBTC"
+PAIR = "CBBTC"
+QUOTE = 1_000_000  # the replay quotes in micro-USDC
 
-USDC = 1_000_000  # quote units per USDC (quote_scale 6)
-CORE_Q = 100 * USDC        # opening long position (kept small on purpose)
-SLICE_Q = 300 * USDC       # grid trade size
-LO_Q = 200 * USDC          # never grid-sell below this position value
-HI_Q = 950 * USDC          # never grid-buy above this position value
-MIN_Q = 100 * USDC         # the replay's minimum buy / sell value
-STEP_BPS = 110             # grid step: 1.10 percent from the reference
-# Slippage cap per order, measured from the latest close: a 300 USDC
-# fill moves its own price only about 5 bps against the frozen depth,
-# plus the modelled 2 bps, so 300 bps never binds in normal tape; it
-# exists to refuse a fill only if the open gaps freakishly far from the
-# close the decision was made on.
-MAX_SLIPPAGE_BPS = 300
+CORE = 100 * QUOTE    # the token long we open with and keep
+SLICE = 300 * QUOTE   # one grid trade, in quote value
+FLOOR = 200 * QUOTE   # a grid sell never takes us under this value
+CEIL = 950 * QUOTE    # a grid buy never takes us over this value
+MIN = 100 * QUOTE     # the replay refuses orders smaller than this
+STEP = 110            # grid spacing, basis points from the anchor
+SLIP = 300            # per-order slippage cap, basis points off the close
 
-_state = {
-    "started": False,
-    "ref": None,        # raw close (int) at the last trade decision
-}
+# The only memory the bot keeps: whether the core is on, and the raw
+# close at which the last order was decided (the grid's anchor).
+_book = {"opened": False, "anchor": None}
 
 
-def _sell_qty(state, want_q):
-    """Base-unit qty for a sell worth about want_q at the latest close.
+def _sale_qty(book, want):
+    """How many base units a sale of about `want` quote comes to.
 
-    Returns 0 when there is nothing sensible to sell. The quantity is
-    rounded UP with a small pad: the replay values a sell at the latest
-    close and rejects one worth even a hair under the 100 USDC minimum
-    (below_min_notional), which floor division would cause every time.
-    A remainder under the minimum sell value is folded in: emptying a
-    position is always allowed, so a tail smaller than the minimum goes
-    with the slice.
+    The replay prices a sale at the latest close and rejects one that
+    lands even slightly under the minimum order value, so the amount
+    is rounded up with a half-percent cushion instead of down. When
+    what would remain is itself under the minimum, the whole holding
+    goes: the replay always allows a sale that empties the position.
     """
-    held = state.positions.get(SYMBOL)
+    held = book.positions.get(PAIR)
     if held is None or held.qty <= 0:
         return 0
-    pos_q = state.value(SYMBOL, held.qty)
-    if pos_q <= 0:
+    worth = book.value(PAIR, held.qty)
+    if worth <= 0:
         return 0
-    if pos_q - want_q < MIN_Q:
+    if worth - want < MIN:
         return held.qty
-    target_q = want_q * 1005 // 1000
-    qty = -(-held.qty * target_q // pos_q)  # ceiling division
+    padded = want * 1005 // 1000
+    qty = -(-held.qty * padded // worth)  # ceiling division
     return qty if 0 < qty <= held.qty else held.qty
 
 
-def _buy_order(state, want_q):
-    room = state.weight_room(SYMBOL)
-    notional = min(want_q, state.cash, room)
-    if notional < MIN_Q:
+def _buy(book, want):
+    room = book.weight_room(PAIR)
+    size = min(want, book.cash, room)
+    if size < MIN:
         return None
-    return {"side": "buy", "symbol": SYMBOL,
-            "notional_quote_units": notional,
-            "max_slippage_bps": MAX_SLIPPAGE_BPS}
+    return {"side": "buy", "symbol": PAIR,
+            "notional_quote_units": size, "max_slippage_bps": SLIP}
 
 
-def _sell_order(state, want_q):
-    qty = _sell_qty(state, want_q)
+def _sell(book, want):
+    qty = _sale_qty(book, want)
     if qty <= 0:
         return None
-    return {"side": "sell", "symbol": SYMBOL, "qty": qty,
-            "max_slippage_bps": MAX_SLIPPAGE_BPS}
+    return {"side": "sell", "symbol": PAIR, "qty": qty,
+            "max_slippage_bps": SLIP}
 
 
-def on_batch(state, batch):
-    if state.warming_up:
+def on_batch(book, batch):
+    if book.warming_up:
         return []
-    close = state.close(SYMBOL)
-    if close is None:
+    px = book.close(PAIR)
+    if px is None:
         return []
 
-    held = state.positions.get(SYMBOL)
-    pos_q = state.value(SYMBOL, held.qty) if held is not None else 0
+    held = book.positions.get(PAIR)
+    worth = book.value(PAIR, held.qty) if held is not None else 0
 
-    # Opening trade: take the core long position.
-    if not _state["started"]:
-        order = _buy_order(state, CORE_Q)
+    # First decision of the day: put the small core on.
+    if not _book["opened"]:
+        order = _buy(book, CORE)
         if order is None:
             return []
-        _state["started"] = True
-        _state["ref"] = close
+        _book["opened"] = True
+        _book["anchor"] = px
         return [order]
 
-    ref = _state["ref"]
+    anchor = _book["anchor"]
 
-    # Grid sell: the close is a full step above the reference.
-    if close * 10_000 >= ref * (10_000 + STEP_BPS) and pos_q - SLICE_Q >= LO_Q:
-        order = _sell_order(state, SLICE_Q)
+    # A full step up from the anchor: harvest one slice.
+    rose = px * 10_000 >= anchor * (10_000 + STEP)
+    if rose and worth - SLICE >= FLOOR:
+        order = _sell(book, SLICE)
         if order is not None:
-            _state["ref"] = close
+            _book["anchor"] = px
             return [order]
 
-    # Grid buy: the close is a full step below the reference.
-    if (close * 10_000 <= ref * (10_000 - STEP_BPS)
-            and pos_q + SLICE_Q <= HI_Q and state.cash >= SLICE_Q):
-        order = _buy_order(state, SLICE_Q)
+    # A full step down from the anchor: buy the slice back.
+    fell = px * 10_000 <= anchor * (10_000 - STEP)
+    if fell and worth + SLICE <= CEIL and book.cash >= SLICE:
+        order = _buy(book, SLICE)
         if order is not None:
-            _state["ref"] = close
+            _book["anchor"] = px
             return [order]
 
     return []

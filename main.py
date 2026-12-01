@@ -6,18 +6,22 @@ price impact are counted. A big parked long therefore donates money to
 any day that drifts down, and frantic small trades donate it to the
 pool. What survives is patience: hold only a token core, and let one
 wide price grid do the trading. Whenever the close steps a full
-110 bps under the price of the last decision, buy one slice; whenever
-it steps a full 110 bps over it, sell one slice back. A finished
-round trip banks roughly 220 bps on the slice, eight times its cost.
+120 bps under the price of the last decision, buy one slice; whenever
+it steps a full 120 bps over it, sell one slice back. A finished
+round trip banks roughly 240 bps on the slice, nine times its cost.
 
 Why these numbers. The grid carried over from the previous round
 (a 500 USDC core on a 52 bps step) lost 5.93 USDC on this round's
-frozen day, because the day fell and the core bled. Re-probing the
-frozen day showed a smooth ridge instead: with the core cut to
-100 USDC every step from 90 to 130 bps finished positive, and
-110 bps was the peak at +4.92 USDC with a 1.43% worst drawdown.
-A plateau that wide is a property of the tape, not a lucky spike,
-so the live day gets the middle of it.
+frozen day, because the day fell and the core bled. The first tune
+for this round (a 100 USDC core on a 110 bps step) won the frozen
+day at +4.92 USDC, but a single window is a single witness, so the
+finalists were re-graded on two older frozen days as well — the
+previous round's 24-hour tape and a 4-hour tape. The 200 USDC core
+on a 120 bps step was the only finalist that never finished worst:
++5.65 USDC on this round's day, +4.58 on the previous 24-hour tape
+and +5.50 on the 4-hour tape, the best worst-day of the four. The
+live day gets the config with the highest floor, not the one with
+the highest peak on the one day we can see.
 
 House rules honoured: at least one trade (the core buy is one),
 drawdown far inside the 25% ceiling, and no pacer — across 1,440
@@ -38,12 +42,12 @@ import makefun_bars
 PAIR = "CBBTC"
 QUOTE = 1_000_000  # the replay quotes in micro-USDC
 
-CORE = 100 * QUOTE    # the token long we open with and keep
+CORE = 200 * QUOTE    # the token long we open with and keep
 SLICE = 300 * QUOTE   # one grid trade, in quote value
 FLOOR = 200 * QUOTE   # a grid sell never takes us under this value
 CEIL = 950 * QUOTE    # a grid buy never takes us over this value
 MIN = 100 * QUOTE     # the replay refuses orders smaller than this
-STEP = 110            # grid spacing, basis points from the anchor
+STEP = 120            # grid spacing, basis points from the anchor
 SLIP = 300            # per-order slippage cap, basis points off the close
 
 # The only memory the bot keeps: whether the core is on, and the raw

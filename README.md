@@ -8,14 +8,14 @@ A wide-grid cbBTC trading bot for the make.fun bounty [Race a BTC trading bot li
 
 ## Strategy
 
-The tape is a thin on-chain pool: a full-size round trip costs roughly 26 bps in fees, slippage and price impact, while the price mostly wanders sideways in multi-hour swings of one or two percent. The bot therefore:
+The tape is a thin on-chain pool: a full-size round trip costs roughly 26 bps in fees, slippage and price impact, while the price moves in multi-hour swings of one or two percent. A large static long bleeds to the trend whenever the day falls, so this round the bot:
 
-- opens a moderate **core long of 500 USDC**,
-- **sells a 300 USDC slice** when the close rises a full **52 bps step** above the last trade price, and **buys it back** a full step below,
+- opens a small **core long of 100 USDC**,
+- **buys a 300 USDC slice** when the close falls a full **110 bps step** below the last trade price, and **sells it back** a full step above,
 - keeps the position inside a **200–950 USDC band**,
 - uses **no fill pacer** — on a day-long window the grid fires on its own, and extra churn would only pay fees.
 
-Each completed oscillation captures about 104 bps on the slice against roughly 26 bps of round-trip cost. The 52 bps step was picked by a probe over two dev windows against 48, 50, 55 and 58 bps, and made +8.08 USDC on the previous round's dev day with a 1.19 percent max drawdown.
+Each completed oscillation captures about 220 bps on the slice against roughly 26 bps of round-trip cost. The constants were re-probed on this round's dev window, which fell and chopped: the previous round's tune (500 core, 52 bps step) lost 5.93 USDC on it, while steps 90–130 at a 100 core all made money and 110 was best (+4.92 USDC, 1.43 percent max drawdown).
 
 ## Running it
 

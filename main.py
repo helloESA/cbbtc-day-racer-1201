@@ -2,22 +2,21 @@
 
 Strategy, in one paragraph: over a 24-hour window the tape is a thin
 on-chain pool where a full-size round trip costs roughly 26 bps in fees,
-slippage and price impact, while the price mostly wanders sideways in
-multi-hour swings of one or two percent. Chasing one-minute moves or
-holding a large static long both bleed to those costs, so this bot keeps
-a moderate core long (500 USDC) and harvests the swings with a wide
-reference-price grid: sell a 300 USDC slice when the close rises a full
-52 bps step above the last trade price, buy it back a full step below,
-keeping the position between 200 and 950 USDC. Each completed
-oscillation captures about 104 bps on the slice against roughly 26 bps
-of round-trip cost. The race guardrail asks for only one trade and a
-drawdown under 25 percent, so there is deliberately no fill pacer: on a
-day-long window the grid fires on its own, and extra churn would only
-pay fees. A tighter 20 bps version of this grid lost money on a dev
-window; the wide grid at a 52 bps step made +8.08 USDC on the previous
-round's dev day with a 1.19 percent max drawdown, and a step probe over
-two windows picked 52 over 48, 50, 55 and 58, which is why these
-constants are what they are.
+slippage and price impact, while the price moves in multi-hour swings
+of one or two percent. A large static long bleeds to the trend whenever
+the day falls, so this round the bot keeps only a small core long
+(100 USDC) and lets a wide reference-price grid do the work: buy a
+300 USDC slice when the close falls a full 110 bps step below the last
+trade price, sell it back a full step above, keeping the position
+between 200 and 950 USDC. Each completed oscillation captures about
+220 bps on the slice against roughly 26 bps of round-trip cost. The
+race guardrail asks for only one trade and a drawdown under 25 percent,
+so there is deliberately no fill pacer: on a day-long window the grid
+fires on its own, and extra churn would only pay fees. These constants
+were re-probed on this round's dev window, which fell and chopped: the
+previous round's tune (500 core, 52 bps step) lost 5.93 USDC on it,
+while steps 90 to 130 at a 100 core all made money and 110 was best
+(+4.92 USDC, 1.43 percent max drawdown) — a plateau, not a spike.
 
 Protocol: agent-fun/bars-replay/v1. The harness sends a hello, then one
 batch per bar; each batch carries the bar that just closed, the fills of
@@ -36,12 +35,12 @@ import makefun_bars
 SYMBOL = "CBBTC"
 
 USDC = 1_000_000  # quote units per USDC (quote_scale 6)
-CORE_Q = 500 * USDC        # opening long position
+CORE_Q = 100 * USDC        # opening long position (kept small on purpose)
 SLICE_Q = 300 * USDC       # grid trade size
 LO_Q = 200 * USDC          # never grid-sell below this position value
 HI_Q = 950 * USDC          # never grid-buy above this position value
 MIN_Q = 100 * USDC         # the replay's minimum buy / sell value
-STEP_BPS = 52              # grid step: 0.52 percent from the reference
+STEP_BPS = 110             # grid step: 1.10 percent from the reference
 # Slippage cap per order, measured from the latest close: a 300 USDC
 # fill moves its own price only about 5 bps against the frozen depth,
 # plus the modelled 2 bps, so 300 bps never binds in normal tape; it
